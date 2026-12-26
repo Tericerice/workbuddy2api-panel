@@ -654,6 +654,15 @@ type Config struct {
 		// 与 budget.daily_credit_limit 的分工：那是整池闸，这是单账号闸；两者都开时
 		// 谁先到顶谁生效。float64：上游 credit 是小数，10 次 0.1 级扣费要能累加。
 		DailyCreditLimit float64 `json:"daily_credit_limit"`
+		// SingleAccountExclusive 单号独占模式（默认 false，热生效）：同一时刻、同一 realm
+		// 内最多只有 1 个活跃账号（严格零重叠）；活跃账号内部仍按 max_in_flight 支持多并发，
+		// 满载时排队等待释放，绝不溢出到第二个账号。
+		SingleAccountExclusive bool `json:"single_account_exclusive"`
+		// RotateEveryCredits 单号独占模式下的定量轮替步长（默认 0 = 不按积分换棒，热生效）。
+		// 与 daily_credit_limit 不同，本参数不是硬上限、不停号、不拒单：当前活跃号本轮累计
+		// 实扣达到该值后停止接新单，等待在途归零（drain）再按「最早到期优先 + 每圈不重复」
+		// 切到下一棒；轮完一圈自动回到下一圈继续消耗。
+		RotateEveryCredits float64 `json:"rotate_every_credits"`
 		// ReserveCredits 保留积分阈值：余额已知且 <= 该值的账号停止接单（仍在池中、
 		// 照常跑定时任务，充值后自动恢复）。上游余额耗尽会发提醒短信，设阈值即避免
 		// 被用到 0。未配置（键缺席）→ 默认 10；显式写 0 = 关闭；从未查到余额的账号不受影响。
@@ -1954,6 +1963,10 @@ func (c *Config) normalize() error {
 	// 不设非零默认是有意的——钱相关开关，升级不该静默开始拒流。
 	if c.Pool.DailyCreditLimit < 0 {
 		c.Pool.DailyCreditLimit = 0
+	}
+	// 定量轮替步长：0 = 不按积分换棒（默认），负值钳 0。
+	if c.Pool.RotateEveryCredits < 0 {
+		c.Pool.RotateEveryCredits = 0
 	}
 	// 主动配额扫描参数（面板配置页可改）。周期按 quotascan 的合法区间钳制：
 	// 太密会把上游打穿、太疏等于没开；0/负数一律回落默认 360，不表示「关闭」——

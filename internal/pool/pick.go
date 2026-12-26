@@ -61,6 +61,9 @@ func (p *Pool) pickCost(tried map[string]bool, reqModel, realm string, cost floa
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
+	if p.singleAccountExclusive {
+		return p.pickBatonLocked(tried, reqModel, realm, cost, now)
+	}
 	realmOK := func(e *entry) bool { return realm == "" || e.a.Realm() == realm }
 	// 不健康 / 在途占满 / 保留积分停牌：都不接单（判据统一在 Pool.selectable；
 	// reqModel 非空时用 healthyForModel 口径）。
@@ -695,7 +698,7 @@ func pickExpiringWithin(cands []*entry, now time.Time, days int) *entry {
 func (p *Pool) HasExpiringFirstCandidate(reqModel, realm string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if !p.expiringFirstEnabled {
+	if p.singleAccountExclusive || !p.expiringFirstEnabled {
 		return false
 	}
 	days := clampExpiringFirstDays(p.expiringFirstDays)

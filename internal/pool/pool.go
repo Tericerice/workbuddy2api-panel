@@ -108,6 +108,13 @@ type Pool struct {
 	// 按账号累计当日 usage.credit（跨模型），到线即把该号排除出选号——上游额度是
 	// 按账号算的，整池闸拦不住「一个号被烧穿、其他号还闲着」。
 	dailyCreditLimit float64
+	// singleAccountExclusive 单号独占模式：同 realm 任意时刻最多 1 个活跃账号，
+	// 满载排队、切换等待 drain 归零，绝不跨号并发。
+	singleAccountExclusive bool
+	// rotateEveryCredits 单号独占模式下的定量轮替步长（软换棒阈值，0 = 不按积分换棒）。
+	rotateEveryCredits float64
+	// batons 按 realm 维护的单号接力状态（运行态，不进 state.json）。
+	batons map[string]*batonState
 	// maxInFlight 单账号最大在途请求数；0 = 不限（租约关闭）。
 	maxInFlight int
 	// maxInFlightGlobal global 域单账号在途上限分档（WAF 403 修复 P1-1：global 域
@@ -679,6 +686,7 @@ func (p *Pool) SetStore(s StoreSnapshotter) {
 // （global 档 maxInFlightGlobal，P1-1；未设置回落 maxInFlight）。
 func (p *Pool) Acquire(uid string) bool {
 	p.mu.RLock()
+	exclusive := p.singleAccountExclusive
 	e, ok := p.byUID[uid]
 	if !ok {
 		p.mu.RUnlock()
@@ -686,6 +694,27 @@ func (p *Pool) Acquire(uid string) bool {
 	}
 	limit := p.inFlightLimit(e)
 	p.mu.RUnlock()
+	if exclusive {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		e, ok = p.byUID[uid]
+		if !ok {
+			return false
+		}
+		if p.singleAccountExclusive {
+			return p.batonAcquireLocked(e)
+		}
+		limit = p.inFlightLimit(e)
+		if limit <= 0 {
+			e.inFlight.Add(1)
+			return true
+		}
+		if e.inFlight.Load() >= int64(limit) {
+			return false
+		}
+		e.inFlight.Add(1)
+		return true
+	}
 	if limit <= 0 {
 		// 不限：计数仍累加（供状态观测），但永不拒绝。
 		e.inFlight.Add(1)

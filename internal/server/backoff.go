@@ -130,11 +130,19 @@ func isModelBusyReason(reason string) bool {
 	return upstream.IsModelBusy(reason) || strings.Contains(reason, "14003")
 }
 
+// exclusiveWaitCap 单号独占模式下等待在途 drain/槽位释放的上限：LLM 流式请求可能持续数十秒，
+// 10s 的 busyWaitCap 容易在旧号收尾前提前回 503。
+var exclusiveWaitCap = 60 * time.Second
+
 // waitForSlot 在「号都在途占满」时等一个空名额：轮询 slotPoll，上限 busyWaitCap
 // （与 14003 那个 busy-wait 共用同一预算，不引入新开关）。返回 false = 客户端断连。
 // 等到名额、或池况变成别的原因（冷却/停牌）都提前收手——由调用方重选一次定论。
 func waitForSlot(ctx context.Context, p *pool.Pool, model, realm string) bool {
-	deadline := time.Now().Add(busyWaitCap)
+	capDur := busyWaitCap
+	if p.SingleAccountExclusive() && exclusiveWaitCap > capDur {
+		capDur = exclusiveWaitCap
+	}
+	deadline := time.Now().Add(capDur)
 	for time.Now().Before(deadline) {
 		if !sleepCtx(ctx, slotPoll) {
 			return false

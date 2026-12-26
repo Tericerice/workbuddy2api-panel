@@ -2397,6 +2397,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 		// 占用在途名额：Pick 已跳过满额账号，此处 CAS 兜底并发抢名额的竞态。
 		if !h.cfg.Pool.Acquire(acct.UID) {
+			// 单号独占模式下没拿到槽位（未真正发出请求），不能把当前活跃号永久留在 tried 里，
+			// 否则下一轮 waitForSlot 后会被误排除而无法重试同一活跃号。
+			if h.cfg.Pool.SingleAccountExclusive() {
+				delete(triedFor(curModel), acct.UID)
+			}
 			// 若被抢的正是粘性号，立即解绑并回落普通轮换，避免下一轮仍撞同一个
 			// 满载粘性号再浪费一次 PickByUID 往返（语义与 fail()/PickByUID-nil 的解绑一致）。
 			if stickyUID != "" && acct.UID == stickyUID {

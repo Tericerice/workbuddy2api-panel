@@ -338,6 +338,7 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 	// 每日预算先记：实扣一律计入（跨模型求和），与能否折算单价无关——3D 按次计费
 	// 没有 token 观测，也必须算进当日已用，否则满额判定漏掉整条计费线。
 	p.noteDailySpendLocked(e, credit)
+	p.noteBatonSpendLocked(e, credit)
 	// 余额与到期快照扣减：只要有实扣（credit > 0）就执行，不依赖 tokens。
 	// 3D 按次计费没有 token 观测（tokens=0），此前在 tokens<=0 处直接 return 会让
 	// 本地余额与到期桶都停在旧值——今日到期硬路由要等下一轮余额刷新才会换号，
@@ -588,6 +589,9 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 		return nil
 	}
 	now := time.Now()
+	if p.singleAccountExclusive && !p.batonAllowsStickyLocked(e) {
+		return nil
+	}
 	if !p.selectable(e, now, model, true) {
 		return nil
 	}
@@ -618,6 +622,9 @@ func (p *Pool) PickByUID(uid string) *auth.Auth {
 		return nil
 	}
 	now := time.Now()
+	if p.singleAccountExclusive && !p.batonAllowsStickyLocked(e) {
+		return nil
+	}
 	if !p.selectable(e, now, "", true) {
 		return nil
 	}
@@ -949,6 +956,9 @@ func (p *Pool) SlotWaitForRealm(model, realm string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	if p.singleAccountExclusive {
+		return p.batonSlotWaitLocked(model, realm, now)
+	}
 	for _, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
 			continue
